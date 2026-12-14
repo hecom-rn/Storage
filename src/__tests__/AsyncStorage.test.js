@@ -23,7 +23,7 @@ beforeEach(() => {
 });
 
 describe('分区前缀未注册时（登出/会话过期窗口）', () => {
-    test('写接口返回 rejected promise，不再同步 throw', async () => {
+    test('写接口降级 no-op resolve，不再同步 throw', async () => {
         const calls = [
             () => mod.set(['x'], {}),
             () => mod.set(['x'], null),
@@ -39,20 +39,18 @@ describe('分区前缀未注册时（登出/会话过期窗口）', () => {
                 expect(() => {
                     promise = call();
                 }).not.toThrow();
-                return expect(promise).rejects.toThrow('you must set a default prefix at least');
+                return expect(promise).resolves.toBeUndefined();
             })
         );
     });
 
-    test('显式传入未注册前缀，写接口同样 reject', async () => {
-        await expect(mod.remove(['x'], '__user__')).rejects.toThrow(
-            'prefix __user__ is not set previously'
-        );
+    test('显式传入未注册前缀，写接口同样降级 resolve', async () => {
+        await expect(mod.remove(['x'], '__user__')).resolves.toBeUndefined();
     });
 });
 
 describe('包装层（src/index.ts）登出时序契约', () => {
-    test('setUserId(null) 模拟登出后，默认分区写接口 reject 而非同步 throw', async () => {
+    test('setUserId(null) 模拟登出后，默认分区写接口降级 no-op resolve', async () => {
         const index = require('../index').default;
         index.setUserId('u9');
         index.setUserId(null);
@@ -61,7 +59,7 @@ describe('包装层（src/index.ts）登出时序契约', () => {
         expect(() => {
             promise = write();
         }).not.toThrow();
-        await expect(promise).rejects.toThrow('prefix __user__ is not set previously');
+        await expect(promise).resolves.toBeUndefined();
     });
 
     test('登录后注册前缀，读取正常且落到 __user__ 分区', async () => {
@@ -129,9 +127,25 @@ describe('读接口在分区未注册时兜底空值（Sentry CRMPLUS-2BR）', (
         await expect(promise).resolves.toBeUndefined();
     });
 
-    test('写接口仍 reject，数据不静默丢弃', async () => {
-        await expect(mod.set(['x'], {})).rejects.toThrow();
-        await expect(mod.remove(['x'])).rejects.toThrow();
-        await expect(mod.clear(['x'])).rejects.toThrow();
+    test('写接口在分区未注册时降级 no-op resolve，不产生 rejection（Sentry CRMPLUS-1B8A）', async () => {
+        // 1.2.0/1.2.1 曾让写接口保持 reject（数据不可静默丢弃），但登录链上的
+        // 登录任务（@hecom/organization→IncUpdate 时间戳写、主仓 workbench 缓存写）
+        // 与页面组件均未接住该 rejection，错误经 LoginProcess.mark(false) 沿登录链
+        // 升级为「登录失败」上报（biz=loginFail，count=28/users=26），用户可见
+        // 技术报错 toast。数据结果与现状完全一致（分区不存在=写不进去=丢弃），
+        // 仅去掉错误信号，与读接口兜底空值对称：未登录窗口的读写均为无主操作。
+        await expect(mod.set(['x'], {})).resolves.toBeUndefined();
+        await expect(mod.remove(['x'])).resolves.toBeUndefined();
+        await expect(mod.clear(['x'])).resolves.toBeUndefined();
+        await expect(mod.merge(['x'], {})).resolves.toBeUndefined();
+        await expect(mod.multiSet([['x'], ['y']], [1, 2])).resolves.toBeUndefined();
+        await expect(mod.multiRemove([['x'], ['y']])).resolves.toBeUndefined();
+    });
+
+    test('分区未注册时写操作确实不落盘（数据行为与 reject 时代一致）', async () => {
+        const asyncStorage = require('@react-native-async-storage/async-storage');
+        asyncStorage.setItem.mockClear();
+        await mod.set(['x'], { a: 1 });
+        expect(asyncStorage.setItem).not.toHaveBeenCalled();
     });
 });
